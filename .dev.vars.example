@@ -1,0 +1,3 @@
+# Для локальной разработки (npx wrangler pages dev .) скопируй этот файл в .dev.vars
+# и задай длинный случайный пароль. В репозиторий .dev.vars не попадает.
+APP_PASSWORD=dev-password-change-me

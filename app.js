@@ -1,52 +1,41 @@
-// Мини CRM — хранение на сервере (Vercel + Upstash Redis), таблица клиентов
-const API = '/api/clients';
-
-let clients = [];
-let editingId = null;
-let sortKey = null;
-let sortAsc = true;
+﻿// «Личный штаб» — клиент: CRM + планер. Ванильный JS, без сборки.
+const API = '/api';
 
 const $ = (s) => document.querySelector(s);
-const tbody = $('#tbody');
-const modal = $('#modal');
-const form = $('#form');
+
+let key = localStorage.getItem('shtab_key') || '';
+let clients = [];
+let state = {
+  view: 'today',
+  date: null,
+  day: null,
+  sortKey: null,
+  sortAsc: true,
+  editingClientId: null,
+  editingTaskId: null,
+  noteSavedText: '',
+};
+
+// ---------- HTTP ----------
+
+class AuthError extends Error {}
 
 async function api(path, options = {}) {
-  const res = await fetch(path, {
-    headers: { 'Content-Type': 'application/json' },
+  const res = await fetch(API + path, {
     ...options,
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: 'Bearer ' + key,
+      ...(options.headers || {}),
+    },
   });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err.error || `Ошибка сервера (${res.status})`);
-  }
-  return res.json();
+  if (res.status === 401) throw new AuthError('Неверный пароль');
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Ошибка сервера (${res.status})`);
+  return data;
 }
 
-async function load() {
-  setStatus('Загрузка…');
-  try {
-    clients = await api(API);
-    setStatus('');
-    render();
-  } catch (e) {
-    setStatus('⚠ ' + e.message);
-  }
-}
-
-function setStatus(msg) {
-  const el = $('#status');
-  if (el) {
-    el.textContent = msg;
-    el.classList.toggle('hidden', !msg);
-  }
-}
-
-const STATUS = {
-  new:    { label: 'Новый',    cls: 'badge-new' },
-  active: { label: 'Активный', cls: 'badge-active' },
-  closed: { label: 'Закрытый', cls: 'badge-closed' },
-};
+// ---------- Утилиты ----------
 
 function esc(str) {
   const d = document.createElement('div');
@@ -54,129 +43,553 @@ function esc(str) {
   return d.innerHTML;
 }
 
-function render() {
+let statusTimer = null;
+function setStatus(msg, isError = true) {
+  const el = $('#status');
+  el.textContent = msg || '';
+  el.style.background = isError ? '#ffe9e9' : '#e2f8ec';
+  el.style.color = isError ? '#a12a1f' : '#1a6a3f';
+  el.classList.toggle('hidden', !msg);
+  clearTimeout(statusTimer);
+  if (msg) statusTimer = setTimeout(() => el.classList.add('hidden'), 5000);
+}
+
+function fmtDateLabel(dateStr) {
+  const d = new Date(dateStr + 'T12:00:00');
+  const s = d.toLocaleDateString('ru-RU', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
+
+function shiftDate(dateStr, days) {
+  const d = new Date(dateStr + 'T12:00:00');
+  d.setDate(d.getDate() + days);
+  return d.toLocaleDateString('en-CA');
+}
+
+function localToday() {
+  return new Date().toLocaleDateString('en-CA');
+}
+
+// ---------- Вход ----------
+
+function showLogin(message) {
+  $('#app').classList.add('hidden');
+  $('#loginScreen').classList.remove('hidden');
+  const err = $('#loginError');
+  if (message) {
+    err.textContent = message;
+    err.classList.remove('hidden');
+  } else {
+    err.classList.add('hidden');
+  }
+  $('#loginPassword').focus();
+}
+
+async function boot() {
+  if (!key) return showLogin();
+  try {
+    await api('/health');
+  } catch (e) {
+    if (e instanceof AuthError) {
+      key = '';
+      localStorage.removeItem('shtab_key');
+      return showLogin();
+    }
+    return showLogin(e.message);
+  }
+  $('#loginScreen').classList.add('hidden');
+  $('#app').classList.remove('hidden');
+  try {
+    await Promise.all([loadClients(), loadDay()]);
+  } catch (e) {
+    if (e instanceof AuthError) return showLogin();
+    setStatus(e.message);
+  }
+  switchView(state.view);
+}
+
+$('#loginForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const val = $('#loginPassword').value;
+  if (!val) return;
+  const prev = key;
+  key = val;
+  try {
+    await api('/health');
+    localStorage.setItem('shtab_key', key);
+    $('#loginPassword').value = '';
+    boot();
+  } catch (err) {
+    key = prev;
+    const errEl = $('#loginError');
+    errEl.textContent = err instanceof AuthError ? 'Неверный пароль' : err.message;
+    errEl.classList.remove('hidden');
+  }
+});
+
+$('#logoutBtn').addEventListener('click', () => {
+  key = '';
+  localStorage.removeItem('shtab_key');
+  showLogin();
+});
+
+// ---------- Вкладки ----------
+
+function switchView(view) {
+  state.view = view;
+  document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.dataset.view === view));
+  $('#view-today').classList.toggle('hidden', view !== 'today');
+  $('#view-clients').classList.toggle('hidden', view !== 'clients');
+}
+
+document.querySelectorAll('.tab').forEach((t) =>
+  t.addEventListener('click', () => switchView(t.dataset.view))
+);
+
+// ---------- Клиенты ----------
+
+const STATUS = {
+  new: { label: 'Новый', cls: 'badge-new' },
+  active: { label: 'Активный', cls: 'badge-active' },
+  closed: { label: 'Закрытый', cls: 'badge-closed' },
+};
+
+async function loadClients() {
+  clients = await api('/clients');
+  renderClients();
+}
+
+function renderClients() {
   const q = $('#search').value.trim().toLowerCase();
-  let list = clients.filter(c =>
-    !q || [c.name, c.phone, c.email, c.note].some(v => (v || '').toLowerCase().includes(q))
+  let list = clients.filter(
+    (c) => !q || [c.name, c.phone, c.email, c.note].some((v) => (v || '').toLowerCase().includes(q))
   );
 
-  if (sortKey) {
+  if (state.sortKey) {
     list = [...list].sort((a, b) => {
-      const va = (a[sortKey] || '').toString().toLowerCase();
-      const vb = (b[sortKey] || '').toString().toLowerCase();
-      return sortAsc ? va.localeCompare(vb) : vb.localeCompare(va);
+      const va = (a[state.sortKey] || '').toString().toLowerCase();
+      const vb = (b[state.sortKey] || '').toString().toLowerCase();
+      return state.sortAsc ? va.localeCompare(vb) : vb.localeCompare(va);
     });
   }
 
-  tbody.innerHTML = list.map(c => `
+  $('#tbody').innerHTML = list
+    .map(
+      (c) => `
     <tr>
       <td>${esc(c.name)}</td>
       <td>${esc(c.phone)}</td>
       <td>${c.email ? `<a href="mailto:${esc(c.email)}">${esc(c.email)}</a>` : ''}</td>
-      <td><span class="badge ${STATUS[c.status]?.cls}">${STATUS[c.status]?.label || c.status}</span></td>
+      <td><span class="badge ${STATUS[c.status]?.cls || ''}">${STATUS[c.status]?.label || esc(c.status)}</span></td>
       <td>${esc(c.note)}</td>
       <td class="actions">
-        <button class="btn" data-edit="${c.id}">✏️</button>
-        <button class="btn btn-danger" data-del="${c.id}">🗑</button>
+        <button class="btn" data-edit="${esc(c.id)}" title="Редактировать">✏️</button>
+        <button class="btn btn-danger" data-del="${esc(c.id)}" title="Удалить">🗑</button>
       </td>
-    </tr>`).join('');
+    </tr>`
+    )
+    .join('');
 
   $('#empty').classList.toggle('hidden', list.length > 0);
-
-  // статистика
   $('#totalCount').textContent = clients.length;
-  $('#newCount').textContent = clients.filter(c => c.status === 'new').length;
-  $('#activeCount').textContent = clients.filter(c => c.status === 'active').length;
-  $('#closedCount').textContent = clients.filter(c => c.status === 'closed').length;
+  $('#newCount').textContent = clients.filter((c) => c.status === 'new').length;
+  $('#activeCount').textContent = clients.filter((c) => c.status === 'active').length;
+  $('#closedCount').textContent = clients.filter((c) => c.status === 'closed').length;
 }
 
-// ---- модальное окно ----
-function openModal(client) {
-  editingId = client ? client.id : null;
-  $('#modalTitle').textContent = client ? 'Редактировать клиента' : 'Новый клиент';
-  form.name.value  = client?.name  || '';
-  form.phone.value = client?.phone || '';
-  form.email.value = client?.email || '';
-  form.status.value = client?.status || 'new';
-  form.note.value  = client?.note  || '';
-  modal.classList.remove('hidden');
-  form.name.focus();
-}
-function closeModal() {
-  modal.classList.add('hidden');
-  editingId = null;
-}
+$('#search').addEventListener('input', renderClients);
 
-form.addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const data = {
-    name: form.name.value.trim(),
-    phone: form.phone.value.trim(),
-    email: form.email.value.trim(),
-    status: form.status.value,
-    note: form.note.value.trim(),
-  };
-  if (!data.name) return;
-
-  try {
-    if (editingId) {
-      const updated = await api(API, { method: 'PUT', body: JSON.stringify({ id: editingId, ...data }) });
-      clients = clients.map((c) => (c.id === editingId ? updated : c));
-    } else {
-      const created = await api(API, { method: 'POST', body: JSON.stringify(data) });
-      clients.push(created);
+document.querySelectorAll('th[data-sort]').forEach((th) =>
+  th.addEventListener('click', () => {
+    const k = th.dataset.sort;
+    if (state.sortKey === k) state.sortAsc = !state.sortAsc;
+    else {
+      state.sortKey = k;
+      state.sortAsc = true;
     }
-    render(); closeModal();
-  } catch (err) {
-    setStatus('⚠ ' + err.message);
-  }
-});
+    renderClients();
+  })
+);
 
-// ---- делегирование кликов по таблице ----
-tbody.addEventListener('click', async (e) => {
+$('#tbody').addEventListener('click', async (e) => {
   const editId = e.target.dataset.edit;
   const delId = e.target.dataset.del;
-  if (editId) openModal(clients.find((c) => c.id === editId));
+  if (editId) openClientModal(clients.find((c) => c.id === editId));
   if (delId) {
     const c = clients.find((x) => x.id === delId);
-    if (confirm(`Удалить клиента «${c.name}»?`)) {
-      try {
-        await api(`${API}?id=${encodeURIComponent(delId)}`, { method: 'DELETE' });
-        clients = clients.filter((x) => x.id !== delId);
-        render();
-      } catch (err) {
-        setStatus('⚠ ' + err.message);
-      }
+    if (!c || !confirm(`Удалить клиента «${c.name}»? Задачи останутся, но потеряют привязку.`)) return;
+    try {
+      await api('/clients/' + encodeURIComponent(delId), { method: 'DELETE' });
+      await Promise.all([loadClients(), loadDay()]);
+    } catch (err) {
+      if (err instanceof AuthError) return showLogin();
+      setStatus(err.message);
     }
   }
 });
 
-// ---- сортировка ----
-document.querySelectorAll('th[data-sort]').forEach(th => {
-  th.addEventListener('click', () => {
-    const key = th.dataset.sort;
-    if (sortKey === key) sortAsc = !sortAsc;
-    else { sortKey = key; sortAsc = true; }
-    render();
-  });
+// Модальное окно клиента
+
+function openClientModal(client) {
+  state.editingClientId = client ? client.id : null;
+  $('#clientModalTitle').textContent = client ? 'Редактировать клиента' : 'Новый клиент';
+  const f = $('#clientForm');
+  f.elements.name.value = client?.name || '';
+  f.elements.phone.value = client?.phone || '';
+  f.elements.email.value = client?.email || '';
+  f.elements.status.value = client?.status || 'new';
+  f.elements.note.value = client?.note || '';
+  $('#clientModal').classList.remove('hidden');
+  f.name.focus();
+}
+
+function closeClientModal() {
+  $('#clientModal').classList.add('hidden');
+  state.editingClientId = null;
+}
+
+$('#addBtn').addEventListener('click', () => openClientModal(null));
+$('#clientCancelBtn').addEventListener('click', closeClientModal);
+$('#clientModal').addEventListener('click', (e) => {
+  if (e.target === $('#clientModal')) closeClientModal();
 });
 
-// ---- экспорт CSV ----
+$('#clientForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const f = e.target;
+  const data = {
+    name: f.elements.name.value.trim(),
+    phone: f.elements.phone.value.trim(),
+    email: f.elements.email.value.trim(),
+    status: f.elements.status.value,
+    note: f.elements.note.value.trim(),
+  };
+  if (!data.name) return;
+  try {
+    if (state.editingClientId) {
+      await api('/clients/' + encodeURIComponent(state.editingClientId), {
+        method: 'PUT',
+        body: JSON.stringify(data),
+      });
+    } else {
+      await api('/clients', { method: 'POST', body: JSON.stringify(data) });
+    }
+    closeClientModal();
+    await Promise.all([loadClients(), loadDay()]);
+  } catch (err) {
+    if (err instanceof AuthError) return showLogin();
+    setStatus(err.message);
+  }
+});
+
+// Экспорт CSV (как в старой версии: ;, BOM, заголовки)
+
 $('#exportBtn').addEventListener('click', () => {
-  const rows = [['Имя','Телефон','Email','Статус','Примечание']]
-    .concat(clients.map(c => [c.name, c.phone, c.email, STATUS[c.status]?.label || c.status, c.note]));
-  const csv = '\uFEFF' + rows.map(r => r.map(v => `"${String(v ?? '').replace(/"/g,'""')}"`).join(';')).join('\r\n');
+  const rows = [['Имя', 'Телефон', 'Email', 'Статус', 'Примечание']].concat(
+    clients.map((c) => [c.name, c.phone, c.email, STATUS[c.status]?.label || c.status, c.note])
+  );
+  const csv =
+    '\uFEFF' + rows.map((r) => r.map((v) => `"${String(v ?? '').replace(/"/g, '""')}"`).join(';')).join('\r\n');
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
   a.download = 'clients.csv';
   a.click();
 });
 
-// ---- прочие обработчики ----
-$('#addBtn').addEventListener('click', () => openModal(null));
-$('#cancelBtn').addEventListener('click', closeModal);
-modal.addEventListener('click', (e) => { if (e.target === modal) closeModal(); });
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeModal(); });
-$('#search').addEventListener('input', render);
+// Импорт CSV
 
-load(); // загружаем клиентов с сервера
+const STATUS_FROM_LABEL = {
+  'новый': 'new', new: 'new',
+  'активный': 'active', active: 'active',
+  'закрытый': 'closed', closed: 'closed',
+};
+
+function parseCsv(text) {
+  const rows = [];
+  let row = [];
+  let cur = '';
+  let inQuotes = false;
+  const s = text.replace(/^\uFEFF/, '');
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (s[i + 1] === '"') { cur += '"'; i++; }
+        else inQuotes = false;
+      } else cur += ch;
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ';') {
+      row.push(cur); cur = '';
+    } else if (ch === '\n' || ch === '\r') {
+      if (ch === '\r' && s[i + 1] === '\n') i++;
+      row.push(cur); cur = '';
+      if (row.some((v) => v.trim() !== '')) rows.push(row);
+      row = [];
+    } else cur += ch;
+  }
+  row.push(cur);
+  if (row.some((v) => v.trim() !== '')) rows.push(row);
+  return rows;
+}
+
+$('#importBtn').addEventListener('click', () => $('#importFile').click());
+
+$('#importFile').addEventListener('change', async (e) => {
+  const file = e.target.files[0];
+  e.target.value = '';
+  if (!file) return;
+  try {
+    const text = await file.text();
+    const rows = parseCsv(text);
+    if (rows.length && /^имя$/i.test(rows[0][0].trim())) rows.shift();
+    let added = 0;
+    let skipped = 0;
+    for (const r of rows) {
+      const name = (r[0] || '').trim();
+      if (!name) { skipped++; continue; }
+      const statusLabel = (r[3] || '').trim().toLowerCase();
+      try {
+        await api('/clients', {
+          method: 'POST',
+          body: JSON.stringify({
+            name,
+            phone: (r[1] || '').trim(),
+            email: (r[2] || '').trim(),
+            status: STATUS_FROM_LABEL[statusLabel] || 'new',
+            note: (r[4] || '').trim(),
+          }),
+        });
+        added++;
+      } catch (err) {
+        if (err instanceof AuthError) throw err;
+        skipped++;
+      }
+    }
+    await loadClients();
+    setStatus(`Импорт завершён: добавлено ${added}, пропущено ${skipped}.`, false);
+  } catch (err) {
+    if (err instanceof AuthError) return showLogin();
+    setStatus('Ошибка импорта: ' + err.message);
+  }
+});
+
+// ---------- Планер ----------
+
+async function loadDay(date) {
+  const target = date !== undefined ? date : state.date;
+  const data = await api('/day' + (target ? '?date=' + encodeURIComponent(target) : ''));
+  state.date = data.date;
+  state.day = data;
+  state.noteSavedText = data.note?.text || '';
+  renderDay();
+}
+
+function taskItem(t, dateForEdit) {
+  const client = t.clientId ? clients.find((c) => c.id === t.clientId) : null;
+  const time = t.dueTime ? `<span class="task-time">${esc(t.dueTime)}</span>` : '';
+  const clientTag = client ? `<span class="task-client">${esc(client.name)}</span>` : '';
+  const dateHint =
+    dateForEdit && dateForEdit !== state.date
+      ? `<span class="muted">${esc(fmtShortDate(dateForEdit))}</span>`
+      : '';
+  return `<li class="task ${t.done ? 'done' : ''}" data-task="${esc(t.id)}">
+    <input type="checkbox" data-toggle="${esc(t.id)}" data-date="${esc(t.dueDate || '')}" ${t.done ? 'checked' : ''} title="Выполнено" />
+    ${time}
+    <div class="task-body">
+      <div class="task-title">${esc(t.title)}</div>
+      ${t.note ? `<div class="task-note">${esc(t.note)}</div>` : ''}
+    </div>
+    ${dateHint}
+    ${clientTag}
+    <button class="btn btn-icon" data-edit-task="${esc(t.id)}" title="Редактировать">✏️</button>
+    <button class="btn btn-icon btn-danger" data-del-task="${esc(t.id)}" title="Удалить">🗑</button>
+  </li>`;
+}
+
+function fmtShortDate(dateStr) {
+  return new Date(dateStr + 'T12:00:00').toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' });
+}
+
+function renderDay() {
+  const d = state.day;
+  if (!d) return;
+  $('#datePicker').value = d.date;
+  $('#dateLabel').textContent = fmtDateLabel(d.date);
+
+  const tasks = d.tasks || [];
+  $('#taskList').innerHTML = tasks.map((t) => taskItem(t, d.date)).join('');
+  $('#taskEmpty').classList.toggle('hidden', tasks.length > 0);
+  const left = tasks.filter((t) => !t.done).length;
+  $('#dayCount').textContent = tasks.length ? `(${left} из ${tasks.length} не выполнено)` : '';
+
+  const overdue = d.overdue || [];
+  $('#overdueBlock').classList.toggle('hidden', overdue.length === 0);
+  $('#overdueCount').textContent = overdue.length ? `(${overdue.length})` : '';
+  $('#overdueList').innerHTML = overdue.map((t) => taskItem(t, t.dueDate)).join('');
+
+  $('#dayNote').value = d.note?.text || '';
+  $('#noteStatus').textContent = d.note?.updatedAt
+    ? 'Сохранено ' + new Date(d.note.updatedAt).toLocaleString('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+    : '';
+}
+
+$('#prevDay').addEventListener('click', () => loadDay(shiftDate(state.date, -1)).catch(handleErr));
+$('#nextDay').addEventListener('click', () => loadDay(shiftDate(state.date, 1)).catch(handleErr));
+$('#todayBtn').addEventListener('click', () => {
+  const t = state.day?.today || localToday();
+  loadDay(t).catch(handleErr);
+});
+$('#datePicker').addEventListener('change', (e) => {
+  if (e.target.value) loadDay(e.target.value).catch(handleErr);
+});
+
+function handleErr(err) {
+  if (err instanceof AuthError) return showLogin();
+  setStatus(err.message);
+}
+
+// Делегирование по списку задач
+async function onTaskListEvent(e) {
+  const editId = e.target.dataset.editTask;
+  const delId = e.target.dataset.delTask;
+
+  if (e.target.matches('input[data-toggle]')) {
+    const id = e.target.dataset.toggle;
+    try {
+      await api('/tasks/' + encodeURIComponent(id), {
+        method: 'PUT',
+        body: JSON.stringify({ done: e.target.checked }),
+      });
+      await loadDay();
+    } catch (err) {
+      e.target.checked = !e.target.checked;
+      handleErr(err);
+    }
+    return;
+  }
+  if (editId) {
+    const all = [...(state.day?.tasks || []), ...(state.day?.overdue || [])];
+    const t = all.find((x) => x.id === editId);
+    if (t) openTaskModal(t);
+  }
+  if (delId) {
+    if (!confirm('Удалить задачу?')) return;
+    try {
+      await api('/tasks/' + encodeURIComponent(delId), { method: 'DELETE' });
+      await loadDay();
+    } catch (err) {
+      handleErr(err);
+    }
+  }
+}
+
+$('#taskList').addEventListener('click', onTaskListEvent);
+$('#overdueList').addEventListener('click', onTaskListEvent);
+
+// Модальное окно задачи
+
+function openTaskModal(task) {
+  state.editingTaskId = task ? task.id : null;
+  $('#taskModalTitle').textContent = task ? 'Редактировать задачу' : 'Новая задача';
+  const f = $('#taskForm');
+
+  f.elements.clientId.innerHTML =
+    '<option value="">— не привязан —</option>' +
+    clients
+      .map((c) => `<option value="${esc(c.id)}">${esc(c.name)}${c.phone ? ' — ' + esc(c.phone) : ''}</option>`)
+      .join('');
+
+  f.elements.title.value = task?.title || '';
+  f.elements.dueDate.value = task?.dueDate || state.date || '';
+  f.elements.dueTime.value = task?.dueTime || '';
+  f.elements.clientId.value = task?.clientId || '';
+  f.elements.note.value = task?.note || '';
+
+  $('#taskModal').classList.remove('hidden');
+  f.title.focus();
+}
+
+function closeTaskModal() {
+  $('#taskModal').classList.add('hidden');
+  state.editingTaskId = null;
+}
+
+$('#addTaskBtn').addEventListener('click', () => openTaskModal(null));
+$('#taskCancelBtn').addEventListener('click', closeTaskModal);
+$('#taskModal').addEventListener('click', (e) => {
+  if (e.target === $('#taskModal')) closeTaskModal();
+});
+
+$('#taskForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const f = e.target;
+  const data = {
+    title: f.elements.title.value.trim(),
+    dueDate: f.elements.dueDate.value || null,
+    dueTime: f.elements.dueTime.value || null,
+    clientId: f.elements.clientId.value || null,
+    note: f.elements.note.value.trim(),
+  };
+  if (!data.title) return;
+  try {
+    if (state.editingTaskId) {
+      await api('/tasks/' + encodeURIComponent(state.editingTaskId), {
+        method: 'PUT',
+        body: JSON.stringify(data),
+      });
+    } else {
+      await api('/tasks', { method: 'POST', body: JSON.stringify(data) });
+    }
+    closeTaskModal();
+    await loadDay();
+  } catch (err) {
+    handleErr(err);
+  }
+});
+
+// Заметки за день
+
+$('#dayNote').addEventListener('input', () => {
+  const dirty = $('#dayNote').value !== state.noteSavedText;
+  $('#noteStatus').textContent = dirty ? 'Есть несохранённые изменения…' : '';
+});
+
+$('#saveNoteBtn').addEventListener('click', saveNote);
+$('#dayNote').addEventListener('keydown', (e) => {
+  if (e.key === 's' && (e.ctrlKey || e.metaKey)) {
+    e.preventDefault();
+    saveNote();
+  }
+});
+
+async function saveNote() {
+  const date = state.date;
+  const text = $('#dayNote').value;
+  try {
+    const res = await api('/notes/' + date, { method: 'PUT', body: JSON.stringify({ text }) });
+    state.noteSavedText = text;
+    if (state.day) state.day.note = res;
+    $('#noteStatus').textContent =
+      'Сохранено ' +
+      new Date(res.updatedAt).toLocaleString('ru-RU', {
+        day: 'numeric',
+        month: 'short',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+  } catch (err) {
+    handleErr(err);
+  }
+}
+
+// ---------- Общие обработчики ----------
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    closeClientModal();
+    closeTaskModal();
+  }
+});
+
+boot();

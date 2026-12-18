@@ -1,3 +1,6 @@
 node_modules
 .env.local
 .vercel
+.dev.vars
+.wrangler
+dev.log

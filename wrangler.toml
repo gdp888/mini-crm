@@ -1,0 +1,17 @@
+name = "mini-crm"
+compatibility_date = "2026-12-01"
+pages_build_output_dir = "."
+
+# База D1. Создай её командой:
+#   npx wrangler d1 create mini-crm
+# и вставь выданный database_id вместо значения ниже (нужно для деплоя через wrangler CLI;
+# при подключении репозитория через веб-панель Cloudflare биндинг DB настраивается там же в Settings → Bindings).
+[[d1_databases]]
+binding = "DB"
+database_name = "mini-crm"
+database_id = "00000000-0000-0000-0000-000000000000"
+
+# Секрет APP_PASSWORD в wrangler.toml не хранится!
+# Задай его в панели Cloudflare (Settings → Variables and Secrets → Add secret)
+# или командой: npx wrangler pages secret put APP_PASSWORD --project-name mini-crm
+# Для локальной разработки положи его в файл .dev.vars (см. .dev.vars.example).
