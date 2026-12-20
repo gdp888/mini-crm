@@ -9,7 +9,7 @@ pages_build_output_dir = "."
 [[d1_databases]]
 binding = "DB"
 database_name = "mini-crm"
-database_id = "00000000-0000-0000-0000-000000000000"
+database_id = "dc75f731-c6e0-42eb-9930-d38c783e4957"
 
 # Секрет APP_PASSWORD в wrangler.toml не хранится!
 # Задай его в панели Cloudflare (Settings → Variables and Secrets → Add secret)
