@@ -2,12 +2,12 @@
   "name": "mini-crm",
   "version": "2.0.0",
   "private": true,
-  "description": "Личный штаб: мини-CRM + ежедневник/планер на Cloudflare Pages + D1",
+  "description": "Личный штаб: мини-CRM + ежедневник/планер на Cloudflare Workers + D1 (Static Assets)",
   "scripts": {
-    "dev": "wrangler pages dev .",
+    "dev": "wrangler dev",
     "db:local": "wrangler d1 execute mini-crm --local --file=./schema.sql",
     "db:remote": "wrangler d1 execute mini-crm --remote --file=./schema.sql",
-    "deploy": "wrangler pages deploy ."
+    "deploy": "wrangler deploy"
   },
   "devDependencies": {
     "wrangler": "^4.176.0"

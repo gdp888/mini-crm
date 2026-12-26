@@ -1,0 +1,14 @@
+.git
+.gitignore
+.wrangler
+.dev.vars
+.dev.vars.example
+.assetsignore
+node_modules
+functions
+worker.js
+schema.sql
+wrangler.toml
+package.json
+package-lock.json
+README.md

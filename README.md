@@ -1,7 +1,7 @@
 # Личный штаб — мини-CRM + планер
 
 Личное приложение «для себя»: список клиентов и ежедневник в одном месте.
-Работает на **Cloudflare Pages + D1** (бесплатный тариф), без сборки и фреймворков.
+Работает на **Cloudflare Workers + D1** (Static Assets, бесплатный тариф), без сборки и фреймворков.
 
 ## Что умеет
 
@@ -16,41 +16,34 @@
 
 ```
 index.html, style.css, app.js   — фронтенд (ванильный JS, без сборки)
-functions/api/[[path]].js        — API (Cloudflare Pages Functions): clients, tasks, notes, day, health
+worker.js                         — точка входа Cloudflare Worker: /api/* → API, остальное → статика (ASSETS)
+functions/api/[[path]].js         — API: clients, tasks, notes, day, health
+.assetsignore                     — что не отдавать как статику (functions/, wrangler.toml, .dev.vars и т.д.)
 schema.sql                        — схема D1 (идемпотентная)
-wrangler.toml                     — конфиг Pages + биндинг D1 (DB)
+wrangler.toml                     — конфиг Worker + биндинги D1 (DB) и ассетов (ASSETS)
 package.json                      — скрипты и devDependency wrangler
 .dev.vars.example                 — пример локальных переменных
 ```
 
-## Деплой через веб-панель Cloudflare (рекомендуется)
+## Деплой
 
-1. **Создай базу D1**: Cloudflare Dashboard → **Storage & Databases → D1 SQL Database → Create** → имя `mini-crm`.
-2. **Подключи репозиторий**: **Workers & Pages → Create → Pages → Connect to Git** → выбери `gdp888/mini-crm`.
-   - Framework preset: **None**
-   - Build command: **пусто**
-   - Build output directory: **`/`**
-   - Save and Deploy. Первый деплой может показать ошибку «нет базы» — это нормально, идём дальше.
-3. **Привяжи базу**: проект Pages → **Settings → Bindings → Add → D1 database** → Variable name: `DB` → выбрать `mini-crm` → Save.
-4. **Задай пароль**: **Settings → Variables and Secrets → Add secret** → имя `APP_PASSWORD`, значение — длинный случайный пароль (например, 24+ символа) → Save.
-5. **Передеплой**, чтобы привязки и секрет применились: **Settings → Builds & deployments → Retry deployment** (или просто сделай новый коммит).
-6. **Применить схему к удалённой базе** (один раз, со своего компьютера):
+Проект живёт в Cloudflare как **Worker `mini-crm`** с Git-интеграцией (Workers Builds):
+на каждый push в `main` Cloudflare ставит зависимости и выполняет `npx wrangler deploy`.
+
+1. **Секрет с паролем** (один раз): Cloudflare Dashboard → **Workers & Pages → mini-crm → Settings → Variables and Secrets → Add → Secret** → имя `APP_PASSWORD`, значение — длинный случайный пароль (или тот же, что был раньше) → Save.
+2. **База D1** `mini-crm` уже создана; её id прописан в `wrangler.toml`. Для новой базы:
    ```
-   npx wrangler login
+   npx wrangler d1 create mini-crm        # database_id → в wrangler.toml
    npx wrangler d1 execute mini-crm --remote --file=./schema.sql
    ```
-7. Открой сайт → введи пароль.
+3. После push (или кнопки **Retry deployment** в разделе Deployments) сайт обновится сам.
+   Без Git-сборки можно залить и с компьютера:
+   ```
+   npx wrangler login
+   npx wrangler deploy
+   ```
 
-## Деплой через wrangler CLI (альтернатива)
-
-```
-npx wrangler login
-npx wrangler d1 create mini-crm            # выдаст database_id — вставь его в wrangler.toml
-npx wrangler d1 execute mini-crm --remote --file=./schema.sql
-npx wrangler pages project create mini-crm --production-branch main   # если проекта ещё нет
-npx wrangler pages secret put APP_PASSWORD --project-name mini-crm
-npx wrangler pages deploy . --project-name mini-crm
-```
+Адрес: `https://mini-crm.afandeev888.workers.dev` (и/или свой домен, привязанный к Worker).
 
 ## Локальная разработка
 
@@ -58,10 +51,10 @@ npx wrangler pages deploy . --project-name mini-crm
 npm install
 Copy-Item .dev.vars.example .dev.vars       # и поменяй пароль внутри
 npx wrangler d1 execute mini-crm --local --file=./schema.sql
-npx wrangler pages dev .
+npx wrangler dev
 ```
 
-Открой адрес из вывода wrangler (обычно http://localhost:8788) и введи пароль из `.dev.vars`.
+Открой адрес из вывода wrangler (обычно http://localhost:8787) и введи пароль из `.dev.vars`.
 `.dev.vars` в репозиторий не попадает.
 
 ## API
@@ -76,7 +69,7 @@ npx wrangler pages dev .
 | PUT | `/api/clients/:id` | обновить клиента |
 | DELETE | `/api/clients/:id` | удалить клиента (задачи остаются, теряют привязку) |
 | GET | `/api/tasks?date=&from=&to=&clientId=&open=1` | список задач |
-| POST | `/api/tasks` | создать задачу `{title, note, clientId, dueDate, dueTime}` |
+| POST | `/api/tasks` | создать задачу `{title, note, clientId, dueDate, dueTime, status}` |
 | PUT | `/api/tasks/:id` | обновить задачу (в т.ч. `{done: true}` или `{status: "todo" \| "doing" \| "done"}`) |
 | DELETE | `/api/tasks/:id` | удалить задачу |
 | GET | `/api/notes/:date` | заметка за день (или `?date=YYYY-MM-DD`) |
@@ -93,6 +86,7 @@ npx wrangler pages dev .
 - Если `APP_PASSWORD` не задан, API отвечает 503 и не отдаёт данных.
 - Пароль один на все запросы — для личного использования этого достаточно. Делай его длинным случайным (20+ символов) и не публикуй URL.
 - CORS-заголовков нет: API отвечает только на том же домене.
+- Служебные файлы (`worker.js`, `functions/`, `schema.sql`, `wrangler.toml`, `package.json`, `README.md`, `.dev.vars`) закрыты от раздачи через `.assetsignore`.
 - Для персональных данных клиентов (ФИО, телефон, email): база D1 физически находится в Cloudflare (вне РФ). Если ведёшь реальных клиентов, учитывай требования 152-ФЗ о локализации персональных данных.
 
 ## Перенос данных из старой версии
