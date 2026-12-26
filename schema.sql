@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   due_date   TEXT,              -- YYYY-MM-DD (локальная дата пользователя)
   due_time   TEXT,              -- HH:MM или NULL
   done       INTEGER NOT NULL DEFAULT 0,
+  status     TEXT NOT NULL DEFAULT 'todo',  -- колонка канбана: todo | doing | done
   created_at INTEGER NOT NULL,
   done_at    INTEGER
 );

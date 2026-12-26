@@ -31,6 +31,7 @@
 
     <nav class="tabs">
       <button class="tab" data-view="today">🗓 Планер</button>
+      <button class="tab" data-view="board">🗂 Доска</button>
       <button class="tab" data-view="clients">👥 Клиенты</button>
     </nav>
 
@@ -67,6 +68,11 @@
             <span id="noteStatus" class="muted"></span>
           </div>
         </section>
+      </section>
+
+      <!-- Канбан-доска -->
+      <section id="view-board" class="view hidden">
+        <div id="board" class="board"></div>
       </section>
 
       <!-- Клиенты -->

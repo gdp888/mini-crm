@@ -69,7 +69,35 @@ async function readBody(request) {
 
 const CLIENT_COLS = 'id, name, phone, email, status, note, created_at AS createdAt';
 const TASK_COLS =
-  'id, title, note, client_id AS clientId, due_date AS dueDate, due_time AS dueTime, done, created_at AS createdAt, done_at AS doneAt';
+  'id, title, note, client_id AS clientId, due_date AS dueDate, due_time AS dueTime, done, status, created_at AS createdAt, done_at AS doneAt';
+const TASK_STATUSES = ['todo', 'doing', 'done'];
+
+// Миграция для старых баз D1, созданных до появления канбана:
+// добавляем колонку status, если её ещё нет, и переносим в неё done.
+let migrated = false;
+async function ensureSchema(env) {
+  if (migrated) return;
+  const info = await env.DB.prepare('PRAGMA table_info(tasks)').all();
+  const cols = (info.results || []).map((r) => r.name);
+  if (cols.length && !cols.includes('status')) {
+    try {
+      await env.DB.prepare("ALTER TABLE tasks ADD COLUMN status TEXT NOT NULL DEFAULT 'todo'").run();
+    } catch (e) {
+      // колонку мог добавить параллельный запрос — не страшно
+    }
+    await env.DB.prepare("UPDATE tasks SET status = 'done' WHERE done = 1").run();
+  }
+  migrated = true;
+}
+
+function resolveStatus(body, existing) {
+  if (TASK_STATUSES.includes(body.status)) return body.status;
+  if (body.status === undefined && body.done !== undefined) {
+    if (body.done) return 'done';
+    return existing && existing.status && existing.status !== 'done' ? existing.status : 'todo';
+  }
+  return existing && TASK_STATUSES.includes(existing.status) ? existing.status : 'todo';
+}
 
 function sanitizeClient(c) {
   return {
@@ -206,15 +234,17 @@ async function createTask(request, env) {
   if (!t.title) return json({ error: 'Название задачи обязательно' }, 400);
   const err = await validateTaskRefs(env, t);
   if (err) return json({ error: err }, 400);
+  const status = resolveStatus(body, null);
+  const done = status === 'done' ? 1 : 0;
   const id = crypto.randomUUID();
   const now = Date.now();
   await env.DB.prepare(
-    'INSERT INTO tasks (id, title, note, client_id, due_date, due_time, done, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+    'INSERT INTO tasks (id, title, note, client_id, due_date, due_time, done, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
   )
-    .bind(id, t.title, t.note, t.clientId, t.dueDate, t.dueTime, t.done, now)
+    .bind(id, t.title, t.note, t.clientId, t.dueDate, t.dueTime, done, status, now)
     .run();
   return json(
-    { id, ...t, createdAt: now, doneAt: t.done ? now : null },
+    { id, ...t, done, status, createdAt: now, doneAt: done ? now : null },
     201
   );
 }
@@ -229,16 +259,20 @@ async function updateTask(request, env, id) {
   const err = await validateTaskRefs(env, merged);
   if (err) return json({ error: err }, 400);
 
+  const status = resolveStatus(body, existing);
+  const done = status === 'done' ? 1 : 0;
+  merged.done = done;
+
   let doneAt = existing.doneAt ?? null;
-  if (merged.done && !existing.done) doneAt = Date.now();
-  if (!merged.done) doneAt = null;
+  if (done && !existing.done) doneAt = Date.now();
+  if (!done) doneAt = null;
 
   await env.DB.prepare(
-    'UPDATE tasks SET title = ?, note = ?, client_id = ?, due_date = ?, due_time = ?, done = ?, done_at = ? WHERE id = ?'
+    'UPDATE tasks SET title = ?, note = ?, client_id = ?, due_date = ?, due_time = ?, done = ?, status = ?, done_at = ? WHERE id = ?'
   )
-    .bind(merged.title, merged.note, merged.clientId, merged.dueDate, merged.dueTime, merged.done, doneAt, id)
+    .bind(merged.title, merged.note, merged.clientId, merged.dueDate, merged.dueTime, done, status, doneAt, id)
     .run();
-  return json({ ...existing, ...merged, doneAt });
+  return json({ ...existing, ...merged, status, doneAt });
 }
 
 async function deleteTask(env, id) {
@@ -327,6 +361,7 @@ export async function onRequest(context) {
     if (!(await authorized(request, env))) {
       return json({ error: 'Неверный пароль' }, 401);
     }
+    await ensureSchema(env);
 
     const seg = Array.isArray(params.path)
       ? params.path

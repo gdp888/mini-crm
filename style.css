@@ -151,6 +151,40 @@ tbody tr:hover { background: #f6faf9; }
 
 .empty { padding: 24px; text-align: center; color: #9aa1ad; }
 
+/* ---------- Канбан-доска ---------- */
+.board { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; align-items: start; }
+.bcol { background: #ebf2f0; border: 1px solid #d9e6e3; border-radius: 12px; padding: 10px; }
+.bcol-head {
+  display: flex; justify-content: space-between; align-items: center;
+  font-weight: 600; font-size: 14px; padding: 4px 6px 10px; color: #20423d;
+}
+.bcol-cards {
+  min-height: 64px; display: flex; flex-direction: column; gap: 8px;
+  border-radius: 8px; padding: 2px; transition: background .15s;
+}
+.bcol-cards.drag-over { background: #cfe7e1; }
+.bempty { font-size: 12px; color: #8fa09c; text-align: center; padding: 16px 6px; }
+.bcard {
+  background: #fff; border: 1px solid #e1e9e7; border-radius: 10px; padding: 10px 10px 8px;
+  box-shadow: 0 1px 2px rgba(15, 60, 55, .06); cursor: grab;
+}
+.bcard:active { cursor: grabbing; }
+.bcard.dragging { opacity: .45; }
+.bcard-title { font-size: 14px; word-break: break-word; }
+.bcard-note { font-size: 12px; color: #6b7280; margin-top: 4px; word-break: break-word; }
+.bcard-meta { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 8px; }
+.bdate { font-size: 12px; color: #0f5a52; background: #e3f4f0; border-radius: 999px; padding: 2px 8px; white-space: nowrap; }
+.bdate.overdue { background: #ffe9e9; color: #a12a1f; }
+.bcard-actions { display: flex; gap: 4px; margin-top: 8px; }
+.bcard-actions .btn { padding: 4px 7px; font-size: 12px; }
+.bcard-actions .btn:disabled { opacity: .35; cursor: default; }
+.bquick { margin-top: 8px; }
+.bquick input {
+  width: 100%; padding: 9px 11px; border: 1px dashed #b9cfca; border-radius: 8px;
+  font-size: 13px; font-family: inherit; background: rgba(255,255,255,.65);
+}
+.bquick input:focus { outline: none; border-style: solid; border-color: #12776b; background: #fff; }
+
 /* ---------- Модальные окна ---------- */
 .modal {
   position: fixed; inset: 0; background: rgba(15, 20, 30, .5);
@@ -168,6 +202,10 @@ tbody tr:hover { background: #f6faf9; }
 }
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
 .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+
+@media (max-width: 720px) {
+  .board { grid-template-columns: 1fr; }
+}
 
 @media (max-width: 640px) {
   .toolbar { flex-direction: column; }

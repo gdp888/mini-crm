@@ -9,6 +9,7 @@ let state = {
   view: 'today',
   date: null,
   day: null,
+  board: null,
   sortKey: null,
   sortAsc: true,
   editingClientId: null,
@@ -100,7 +101,7 @@ async function boot() {
   $('#loginScreen').classList.add('hidden');
   $('#app').classList.remove('hidden');
   try {
-    await Promise.all([loadClients(), loadDay()]);
+    await refreshAll();
   } catch (e) {
     if (e instanceof AuthError) return showLogin();
     setStatus(e.message);
@@ -139,7 +140,11 @@ function switchView(view) {
   state.view = view;
   document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.dataset.view === view));
   $('#view-today').classList.toggle('hidden', view !== 'today');
+  $('#view-board').classList.toggle('hidden', view !== 'board');
   $('#view-clients').classList.toggle('hidden', view !== 'clients');
+  if (view === 'today') loadDay().catch(handleErr);
+  else if (view === 'board') loadBoard().catch(handleErr);
+  else if (view === 'clients') loadClients().catch(handleErr);
 }
 
 document.querySelectorAll('.tab').forEach((t) =>
@@ -220,7 +225,7 @@ $('#tbody').addEventListener('click', async (e) => {
     if (!c || !confirm(`Удалить клиента «${c.name}»? Задачи останутся, но потеряют привязку.`)) return;
     try {
       await api('/clients/' + encodeURIComponent(delId), { method: 'DELETE' });
-      await Promise.all([loadClients(), loadDay()]);
+      await refreshAll();
     } catch (err) {
       if (err instanceof AuthError) return showLogin();
       setStatus(err.message);
@@ -275,7 +280,7 @@ $('#clientForm').addEventListener('submit', async (e) => {
       await api('/clients', { method: 'POST', body: JSON.stringify(data) });
     }
     closeClientModal();
-    await Promise.all([loadClients(), loadDay()]);
+    await refreshAll();
   } catch (err) {
     if (err instanceof AuthError) return showLogin();
     setStatus(err.message);
@@ -461,7 +466,7 @@ async function onTaskListEvent(e) {
         method: 'PUT',
         body: JSON.stringify({ done: e.target.checked }),
       });
-      await loadDay();
+      await refreshAll();
     } catch (err) {
       e.target.checked = !e.target.checked;
       handleErr(err);
@@ -477,7 +482,7 @@ async function onTaskListEvent(e) {
     if (!confirm('Удалить задачу?')) return;
     try {
       await api('/tasks/' + encodeURIComponent(delId), { method: 'DELETE' });
-      await loadDay();
+      await refreshAll();
     } catch (err) {
       handleErr(err);
     }
@@ -542,7 +547,7 @@ $('#taskForm').addEventListener('submit', async (e) => {
       await api('/tasks', { method: 'POST', body: JSON.stringify(data) });
     }
     closeTaskModal();
-    await loadDay();
+    await refreshAll();
   } catch (err) {
     handleErr(err);
   }
@@ -581,6 +586,174 @@ async function saveNote() {
   } catch (err) {
     handleErr(err);
   }
+}
+
+// ---------- Канбан-доска ----------
+
+const BOARD_COLS = [
+  { key: 'todo', title: 'Надо сделать' },
+  { key: 'doing', title: 'В работе' },
+  { key: 'done', title: 'Готово' },
+];
+
+async function loadBoard() {
+  state.board = await api('/tasks');
+  renderBoard();
+}
+
+function boardCard(t) {
+  const status = t.status || 'todo';
+  const idx = BOARD_COLS.findIndex((c) => c.key === status);
+  const client = t.clientId ? clients.find((c) => c.id === t.clientId) : null;
+  const today = state.day?.today || localToday();
+  const dateTag = t.dueDate
+    ? `<span class="bdate ${t.dueDate < today && status !== 'done' ? 'overdue' : ''}">${esc(fmtShortDate(t.dueDate))}${t.dueTime ? ', ' + esc(t.dueTime) : ''}</span>`
+    : '';
+  const clientTag = client ? `<span class="task-client">${esc(client.name)}</span>` : '';
+  const meta = dateTag || clientTag ? `<div class="bcard-meta">${dateTag}${clientTag}</div>` : '';
+  return `<div class="bcard" draggable="true" data-card="${esc(t.id)}">
+    <div class="bcard-title">${esc(t.title)}</div>
+    ${t.note ? `<div class="bcard-note">${esc(t.note)}</div>` : ''}
+    ${meta}
+    <div class="bcard-actions">
+      <button type="button" class="btn btn-icon" data-move="${esc(t.id)}" data-dir="-1" title="В предыдущую колонку" ${idx === 0 ? 'disabled' : ''}>←</button>
+      <button type="button" class="btn btn-icon" data-move="${esc(t.id)}" data-dir="1" title="В следующую колонку" ${idx === BOARD_COLS.length - 1 ? 'disabled' : ''}>→</button>
+      <span class="push-right"></span>
+      <button type="button" class="btn btn-icon" data-edit-task="${esc(t.id)}" title="Редактировать">✏️</button>
+      <button type="button" class="btn btn-icon btn-danger" data-del-task="${esc(t.id)}" title="Удалить">🗑</button>
+    </div>
+  </div>`;
+}
+
+function renderBoard() {
+  const tasks = state.board || [];
+  $('#board').innerHTML = BOARD_COLS.map((col) => {
+    const cards = tasks.filter((t) => (t.status || 'todo') === col.key);
+    return `<div class="bcol" data-col="${col.key}">
+      <div class="bcol-head"><span>${col.title}</span><span class="muted">${cards.length}</span></div>
+      <div class="bcol-cards" data-drop="${col.key}">
+        ${cards.map(boardCard).join('')}
+        ${cards.length ? '' : '<p class="bempty">Пусто — добавь карточку</p>'}
+      </div>
+      <form class="bquick" data-add="${col.key}">
+        <input type="text" maxlength="120" placeholder="+ Карточка и Enter…" autocomplete="off" aria-label="Новая карточка: ${col.title}" />
+      </form>
+    </div>`;
+  }).join('');
+}
+
+async function moveCard(id, status) {
+  const t = (state.board || []).find((x) => x.id === id);
+  if (!t) return;
+  const prev = t.status || 'todo';
+  if (prev === status) return;
+  t.status = status;
+  renderBoard();
+  try {
+    const saved = await api('/tasks/' + encodeURIComponent(id), {
+      method: 'PUT',
+      body: JSON.stringify({ status }),
+    });
+    Object.assign(t, saved);
+  } catch (err) {
+    t.status = prev;
+    renderBoard();
+    handleErr(err);
+  }
+}
+
+const boardEl = $('#board');
+let dragCardId = null;
+
+boardEl.addEventListener('dragstart', (e) => {
+  const card = e.target.closest('.bcard');
+  if (!card) return;
+  dragCardId = card.dataset.card;
+  e.dataTransfer.effectAllowed = 'move';
+  try {
+    e.dataTransfer.setData('text/plain', dragCardId);
+  } catch {}
+  card.classList.add('dragging');
+});
+
+boardEl.addEventListener('dragend', (e) => {
+  const card = e.target.closest('.bcard');
+  if (card) card.classList.remove('dragging');
+  boardEl.querySelectorAll('.bcol-cards').forEach((z) => z.classList.remove('drag-over'));
+  dragCardId = null;
+});
+
+boardEl.addEventListener('dragover', (e) => {
+  const zone = e.target.closest('.bcol-cards');
+  if (!zone) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = 'move';
+  zone.classList.add('drag-over');
+});
+
+boardEl.addEventListener('dragleave', (e) => {
+  const zone = e.target.closest('.bcol-cards');
+  if (zone && !zone.contains(e.relatedTarget)) zone.classList.remove('drag-over');
+});
+
+boardEl.addEventListener('drop', (e) => {
+  const zone = e.target.closest('.bcol-cards');
+  if (!zone) return;
+  e.preventDefault();
+  zone.classList.remove('drag-over');
+  const id = dragCardId || e.dataTransfer.getData('text/plain');
+  if (id) moveCard(id, zone.dataset.drop);
+});
+
+boardEl.addEventListener('click', async (e) => {
+  const moveBtn = e.target.closest('[data-move]');
+  if (moveBtn) {
+    const t = (state.board || []).find((x) => x.id === moveBtn.dataset.move);
+    if (!t) return;
+    const idx = BOARD_COLS.findIndex((c) => c.key === (t.status || 'todo'));
+    const next = BOARD_COLS[idx + Number(moveBtn.dataset.dir)];
+    if (next) moveCard(t.id, next.key);
+    return;
+  }
+  const editBtn = e.target.closest('[data-edit-task]');
+  if (editBtn) {
+    const t = (state.board || []).find((x) => x.id === editBtn.dataset.editTask);
+    if (t) openTaskModal(t);
+    return;
+  }
+  const delBtn = e.target.closest('[data-del-task]');
+  if (delBtn) {
+    if (!confirm('Удалить задачу?')) return;
+    try {
+      await api('/tasks/' + encodeURIComponent(delBtn.dataset.delTask), { method: 'DELETE' });
+      await refreshAll();
+    } catch (err) {
+      handleErr(err);
+    }
+  }
+});
+
+boardEl.addEventListener('submit', async (e) => {
+  const form = e.target.closest('.bquick');
+  if (!form) return;
+  e.preventDefault();
+  const input = form.querySelector('input');
+  const title = input.value.trim();
+  if (!title) return;
+  const status = form.dataset.add;
+  try {
+    const created = await api('/tasks', { method: 'POST', body: JSON.stringify({ title, status }) });
+    if (state.board) state.board.push(created);
+    renderBoard();
+    const again = boardEl.querySelector(`.bquick[data-add="${status}"] input`);
+    if (again) again.focus();
+  } catch (err) {
+    handleErr(err);
+  }
+});
+
+async function refreshAll() {
+  await Promise.all([loadClients(), loadDay(), loadBoard()]);
 }
 
 // ---------- Общие обработчики ----------
